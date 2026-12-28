@@ -22,6 +22,7 @@ import {
   RotateCcw,
   Search,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import {
@@ -32,10 +33,15 @@ import {
   type GridPendingInsert,
   type SortRule,
 } from "../lib/sql-builder";
-import { useWorkbenchStore, type WorkspaceTab } from "../store/workbenchStore";
+import {
+  makeScopeKey,
+  useWorkbenchStore,
+  type WorkspaceTab,
+} from "../store/workbenchStore";
 import type { CellValue } from "../types/database";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
-import { ExportModal } from "./ExportModal";
+import { ExportWizardModal, type ExportWizardTarget } from "./ExportWizardModal";
+import { ImportWizardModal } from "./ImportWizardModal";
 
 type TableDataTab = Extract<WorkspaceTab, { kind: "table-data" }>;
 
@@ -76,14 +82,34 @@ function parseCellInput(raw: string, original: CellValue | undefined): CellValue
 }
 
 export function DataViewerGrid({ tab }: DataViewerGridProps) {
-  const { refreshTableDataTab, applyGridChangeSet, getProfileById, language } =
-    useWorkbenchStore();
+  const {
+    refreshTableDataTab,
+    applyGridChangeSet,
+    getProfileById,
+    tablesByScope,
+    viewsByScope,
+    language,
+  } = useWorkbenchStore();
   const isEn = language === "en";
   const profile = getProfileById(tab.profileId);
+  const scopeKey = makeScopeKey(tab.profileId, tab.database, tab.schema);
+  const scopeTables = tablesByScope[scopeKey] ?? [];
+  const scopeViews = viewsByScope[scopeKey] ?? [];
+  const availableExportObjects: ExportWizardTarget[] = [
+    ...scopeTables.map((t): ExportWizardTarget => ({ kind: "table", name: t.name })),
+    ...scopeViews.map((v): ExportWizardTarget => ({ kind: "view", name: v.name })),
+  ];
+  if (!availableExportObjects.some((o) => o.name === tab.tableName)) {
+    availableExportObjects.unshift({ kind: "table", name: tab.tableName });
+  }
+  const availableImportTables = scopeTables.some((t) => t.name === tab.tableName)
+    ? scopeTables.map((t) => t.name)
+    : [tab.tableName, ...scopeTables.map((t) => t.name)];
 
   const [filterOpen, setFilterOpen] = useState(false);
   const [sortOpen, setSortOpen] = useState(false);
   const [colPickerOpen, setColPickerOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [quickSearch, setQuickSearch] = useState("");
 
@@ -100,6 +126,8 @@ export function DataViewerGrid({ tab }: DataViewerGridProps) {
     isInsert?: boolean;
     insertTempId?: string;
   } | null>(null);
+  const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(() => new Set());
+  const [selectionAnchorKey, setSelectionAnchorKey] = useState<string | null>(null);
   const [editingCell, setEditingCell] = useState<{
     rowIdx: number;
     colName: string;
@@ -142,6 +170,8 @@ export function DataViewerGrid({ tab }: DataViewerGridProps) {
     setDeletedRowIndices([]);
     setInsertedRows([]);
     setEditingCell(null);
+    setSelectedRowKeys(new Set());
+    setSelectionAnchorKey(null);
     setApplyError(null);
   }, [tab.result]);
 
@@ -164,8 +194,17 @@ export function DataViewerGrid({ tab }: DataViewerGridProps) {
   }, []);
 
   const resultCols = useMemo(() => {
+    const metaByName = new Map(
+      (tab.tableColumns ?? []).map((c) => [c.name.toLowerCase(), c])
+    );
     if (tab.result?.columns && tab.result.columns.length > 0) {
-      return tab.result.columns;
+      return tab.result.columns.map((c) => {
+        const meta = metaByName.get(c.name.toLowerCase());
+        return {
+          name: c.name,
+          dataType: meta?.columnType || c.dataType || meta?.dataType || "",
+        };
+      });
     }
     if (tab.tableColumns && tab.tableColumns.length > 0) {
       return tab.tableColumns.map((c) => ({
@@ -288,7 +327,132 @@ export function DataViewerGrid({ tab }: DataViewerGridProps) {
     ]);
   };
 
+  const getDisplayRowKey = (item: (typeof displayRows)[number]) =>
+    item.kind === "existing" ? `row:${item.origIdx}` : `ins:${item.insert.tempId}`;
+
+  const handleRowHeaderClick = (
+    e: React.MouseEvent,
+    item: (typeof displayRows)[number],
+    displayIndex: number
+  ) => {
+    e.stopPropagation();
+    const rowKey = getDisplayRowKey(item);
+    const isCtrlOrMeta = e.ctrlKey || e.metaKey;
+    const isShift = e.shiftKey;
+
+    setSelectedCell(null);
+    setEditingCell(null);
+
+    if (isShift && selectionAnchorKey !== null) {
+      const anchorIdx = displayRows.findIndex(
+        (r) => getDisplayRowKey(r) === selectionAnchorKey
+      );
+      if (anchorIdx !== -1) {
+        const start = Math.min(anchorIdx, displayIndex);
+        const end = Math.max(anchorIdx, displayIndex);
+        setSelectedRowKeys((prev) => {
+          const next = isCtrlOrMeta ? new Set(prev) : new Set<string>();
+          for (let i = start; i <= end; i += 1) {
+            next.add(getDisplayRowKey(displayRows[i]));
+          }
+          return next;
+        });
+        return;
+      }
+    }
+
+    if (isCtrlOrMeta) {
+      setSelectedRowKeys((prev) => {
+        const next = new Set(prev);
+        if (next.has(rowKey)) {
+          next.delete(rowKey);
+        } else {
+          next.add(rowKey);
+        }
+        return next;
+      });
+      setSelectionAnchorKey(rowKey);
+      return;
+    }
+
+    setSelectedRowKeys(new Set([rowKey]));
+    setSelectionAnchorKey(rowKey);
+  };
+
+  const deleteRowsByKeys = (targetKeys: Set<string>) => {
+    const insertIdsToRemove = new Set<string>();
+    const existingIndices: number[] = [];
+
+    for (const key of targetKeys) {
+      if (key.startsWith("ins:")) {
+        insertIdsToRemove.add(key.slice(4));
+      } else if (key.startsWith("row:")) {
+        existingIndices.push(Number(key.slice(4)));
+      }
+    }
+
+    if (insertIdsToRemove.size > 0) {
+      setInsertedRows((prev) =>
+        prev.filter((r) => !insertIdsToRemove.has(r.tempId))
+      );
+      setSelectedRowKeys((prev) => {
+        const next = new Set(prev);
+        for (const id of insertIdsToRemove) next.delete(`ins:${id}`);
+        return next;
+      });
+    }
+
+    if (existingIndices.length > 0) {
+      setDeletedRowIndices((prev) => {
+        const allMarked = existingIndices.every((idx) => prev.includes(idx));
+        if (allMarked) {
+          const removeSet = new Set(existingIndices);
+          return prev.filter((i) => !removeSet.has(i));
+        }
+        const next = new Set(prev);
+        for (const idx of existingIndices) next.add(idx);
+        return Array.from(next);
+      });
+    }
+  };
+
+  const getDeleteMenuLabel = (targetKeys: Set<string>) => {
+    const count = targetKeys.size;
+    let hasInsert = false;
+    const existingIndices: number[] = [];
+    for (const k of targetKeys) {
+      if (k.startsWith("ins:")) hasInsert = true;
+      else if (k.startsWith("row:")) existingIndices.push(Number(k.slice(4)));
+    }
+    const allMarkedDeleted =
+      !hasInsert &&
+      existingIndices.length > 0 &&
+      existingIndices.every((idx) => deletedRowIndices.includes(idx));
+
+    if (count > 1) {
+      return allMarkedDeleted
+        ? isEn
+          ? `Unmark Delete (${count} rows)`
+          : `取消標記刪除（${count} 列）`
+        : isEn
+        ? `Mark ${count} Selected Rows for Delete`
+        : `標記刪除已選取的 ${count} 列`;
+    }
+    return allMarkedDeleted
+      ? isEn
+        ? "Unmark Delete"
+        : "取消標記刪除"
+      : isEn
+      ? "Mark Row for Delete"
+      : "標記刪除此列";
+  };
+
   const handleDeleteSelectedRow = () => {
+    if (selectedRowKeys.size > 0) {
+      deleteRowsByKeys(selectedRowKeys);
+      return;
+    }
+
     if (!selectedCell) return;
     if (selectedCell.isInsert && selectedCell.insertTempId) {
       setInsertedRows((prev) =>
@@ -361,6 +525,39 @@ export function DataViewerGrid({ tab }: DataViewerGridProps) {
     setApplyError(null);
   };
 
+  const openRowMenu = (
+    e: React.MouseEvent,
+    item: (typeof displayRows)[number]
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const rowKey = getDisplayRowKey(item);
+    const targetKeys = selectedRowKeys.has(rowKey)
+      ? new Set(selectedRowKeys)
+      : new Set([rowKey]);
+
+    if (!selectedRowKeys.has(rowKey)) {
+      setSelectedRowKeys(new Set([rowKey]));
+      setSelectionAnchorKey(rowKey);
+    }
+    setSelectedCell(null);
+    setEditingCell(null);
+
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        {
+          id: "delete-rows",
+          label: getDeleteMenuLabel(targetKeys),
+          icon: <Trash2 className="h-3.5 w-3.5" />,
+          danger: true,
+          onClick: () => deleteRowsByKeys(targetKeys),
+        },
+      ],
+    });
+  };
+
   const openCellMenu = (
     e: React.MouseEvent,
     rowIdx: number,
@@ -371,6 +568,15 @@ export function DataViewerGrid({ tab }: DataViewerGridProps) {
     insertTempId?: string
   ) => {
     e.preventDefault();
+    const targetRowKey =
+      isInsert && insertTempId ? `ins:${insertTempId}` : `row:${rowIdx}`;
+    const deleteTargetKeys = selectedRowKeys.has(targetRowKey)
+      ? new Set(selectedRowKeys)
+      : new Set([targetRowKey]);
+    if (!selectedRowKeys.has(targetRowKey)) {
+      setSelectedRowKeys(new Set());
+      setSelectionAnchorKey(null);
+    }
     setSelectedCell({ rowIdx, colName, isInsert, insertTempId });
     const key = `${rowIdx}::${colName}`;
     const setCellTo = (val: CellValue) => {
@@ -457,27 +663,10 @@ export function DataViewerGrid({ tab }: DataViewerGridProps) {
         { id: "div-2", divider: true },
         {
           id: "delete-row",
-          label:
-            !isInsert && deletedRowIndices.includes(rowIdx)
-              ? isEn
-                ? "Unmark Delete"
-                : "取消標記刪除"
-              : isEn
-              ? "Mark Row for Delete"
-              : "標記刪除此列",
+          label: getDeleteMenuLabel(deleteTargetKeys),
           icon: <Trash2 className="h-3.5 w-3.5" />,
           danger: true,
-          onClick: () => {
-            if (isInsert && insertTempId) {
-              setInsertedRows((prev) => prev.filter((r) => r.tempId !== insertTempId));
-            } else {
-              setDeletedRowIndices((prev) =>
-                prev.includes(rowIdx)
-                  ? prev.filter((i) => i !== rowIdx)
-                  : [...prev, rowIdx]
-              );
-            }
-          },
+          onClick: () => deleteRowsByKeys(deleteTargetKeys),
         },
       ],
     });
@@ -588,11 +777,20 @@ export function DataViewerGrid({ tab }: DataViewerGridProps) {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            disabled={!tab.result || tab.result.rows.length === 0}
+            disabled={!profile}
+            onClick={() => setImportOpen(true)}
+            className="flex h-[20px] items-center gap-1 rounded border border-[#cbd5e1] bg-white px-2 text-[10px] hover:bg-[#eff6ff] disabled:opacity-40"
+          >
+            <Download className="h-3 w-3 text-[#2563eb]" />
+            <span>{isEn ? "Import" : "匯入"}</span>
+          </button>
+          <button
+            type="button"
+            disabled={!profile}
             onClick={() => setExportOpen(true)}
             className="flex h-[20px] items-center gap-1 rounded border border-[#cbd5e1] bg-white px-2 text-[10px] hover:bg-[#eff6ff] disabled:opacity-40"
           >
-            <Download className="h-3 w-3 text-[#059669]" />
+            <Upload className="h-3 w-3 text-[#059669]" />
             <span>{isEn ? "Export" : "匯出"}</span>
           </button>
           <div className="flex h-[20px] w-40 items-center gap-1 rounded border border-[#cbd5e1] bg-white px-1.5">
@@ -859,7 +1057,7 @@ export function DataViewerGrid({ tab }: DataViewerGridProps) {
         <div ref={scrollContainerRef} className="min-h-0 flex-1 overflow-auto relative">
           <div style={{ minWidth: "max-content" }}>
             {/* Sticky Header */}
-            <div className="sticky top-0 z-20 flex h-[25px] border-b border-[#d4d8e0] bg-[#f4f6f9] text-[#334155]">
+            <div className="sticky top-0 z-20 flex h-[38px] border-b border-[#d4d8e0] bg-[#f4f6f9] text-[#334155]">
               <div className="w-11 flex-shrink-0 border-r border-[#e2e8f0] px-1.5 flex items-center justify-center text-[10px] text-[#94a3b8]">
                 #
               </div>
@@ -875,16 +1073,18 @@ export function DataViewerGrid({ tab }: DataViewerGridProps) {
                     <button
                       type="button"
                       onClick={() => handleHeaderSortClick(col.name)}
-                      className="flex min-w-0 flex-1 items-center gap-1 text-left hover:text-[#1d4ed8]"
+                      className="flex min-w-0 flex-1 flex-col justify-center text-left leading-tight hover:text-[#1d4ed8]"
                       title={`${col.name} (${col.dataType}) — ${isEn ? "Click to sort" : "點擊排序"}`}
                     >
-                      {pkSet.has(col.name) && (
-                        <span className="text-[10px]" title="Primary Key">
-                          🔑
-                        </span>
-                      )}
-                      <span className="truncate">{col.name}</span>
-                      <span className="text-[9px] font-normal text-[#94a3b8] truncate">
+                      <span className="flex min-w-0 items-center gap-1">
+                        {pkSet.has(col.name) && (
+                          <span className="text-[10px] flex-shrink-0" title="Primary Key">
+                            🔑
+                          </span>
+                        )}
+                        <span className="truncate font-semibold">{col.name}</span>
+                      </span>
+                      <span className="truncate font-mono text-[9px] font-normal text-[#94a3b8]">
                         {col.dataType}
                       </span>
                     </button>
@@ -929,6 +1129,8 @@ export function DataViewerGrid({ tab }: DataViewerGridProps) {
                 const origIdx = item.kind === "existing" ? item.origIdx : -1;
                 const isDeleted =
                   item.kind === "existing" && deletedRowIndices.includes(origIdx);
+                const rowKey = getDisplayRowKey(item);
+                const isRowSelected = selectedRowKeys.has(rowKey);
 
                 const effectiveRowValues =
                   item.kind === "existing"
@@ -954,14 +1156,31 @@ export function DataViewerGrid({ tab }: DataViewerGridProps) {
                       transform: `translateY(${virtualRow.start}px)`,
                     }}
                     className={`flex items-center border-b border-[#f1f5f9] ${
-                      isInsert
+                      isRowSelected
+                        ? isDeleted
+                          ? "bg-[#dbeafe] line-through opacity-70"
+                          : "bg-[#dbeafe]"
+                        : isInsert
                         ? "bg-[#ecfdf5]"
                         : isDeleted
                         ? "bg-[#fef2f2] line-through opacity-70"
                         : "hover:bg-[#f8fafc]"
                     }`}
                   >
-                    <div className="flex h-full w-11 flex-shrink-0 items-center justify-center border-r border-[#f1f5f9] bg-[#f8fafc] font-mono text-[10px] text-[#94a3b8]">
+                    <div
+                      onClick={(e) => handleRowHeaderClick(e, item, virtualRow.index)}
+                      onContextMenu={(e) => openRowMenu(e, item)}
+                      title={
+                        isEn
+                          ? "Click to select row (Ctrl/Cmd+Click multi-select, Shift+Click range)"
+                          : "點擊選取整列（Ctrl/Cmd+點擊複選、Shift+點擊範圍選取）"
+                      }
+                      className={`flex h-full w-11 flex-shrink-0 cursor-pointer select-none items-center justify-center border-r border-[#f1f5f9] font-mono text-[10px] ${
+                        isRowSelected
+                          ? "bg-[#2563eb] font-semibold text-white"
+                          : "bg-[#f8fafc] text-[#94a3b8] hover:bg-[#e2e8f0]"
+                      }`}
+                    >
                       {isInsert ? "+" : origIdx + 1}
                     </div>
 
@@ -994,14 +1213,16 @@ export function DataViewerGrid({ tab }: DataViewerGridProps) {
                         <div
                           key={col.name}
                           style={{ width: w }}
-                          onClick={() =>
+                          onClick={() => {
+                            setSelectedRowKeys(new Set());
+                            setSelectionAnchorKey(null);
                             setSelectedCell({
                               rowIdx: origIdx,
                               colName: col.name,
                               isInsert,
                               insertTempId: isInsert ? item.insert.tempId : undefined,
-                            })
-                          }
+                            });
+                          }}
                           onDoubleClick={() =>
                             setEditingCell({
                               rowIdx: origIdx,
@@ -1048,7 +1269,11 @@ export function DataViewerGrid({ tab }: DataViewerGridProps) {
                           ) : (
                             <span
                               className={`w-full truncate ${
-                                isNull ? "italic text-[#94a3b8]" : "text-[#1f2329]"
+                                isNull
+                                  ? "italic text-[#94a3b8]"
+                                  : typeof cellVal === "number"
+                                  ? "text-right text-[#1f2329]"
+                                  : "text-[#1f2329]"
                               }`}
                             >
                               {formatCellDisplay(cellVal)}
@@ -1079,7 +1304,7 @@ export function DataViewerGrid({ tab }: DataViewerGridProps) {
           </button>
           <button
             type="button"
-            disabled={!selectedCell}
+            disabled={!selectedCell && selectedRowKeys.size === 0}
             onClick={handleDeleteSelectedRow}
             title={isEn ? "Delete Selected Row (-)" : "刪除選取列 (-)"}
             className="flex h-5 w-6 items-center justify-center rounded border border-[#cbd5e1] bg-white hover:bg-[#fef2f2] disabled:opacity-40"
@@ -1200,15 +1425,32 @@ export function DataViewerGrid({ tab }: DataViewerGridProps) {
         />
       )}
 
-      <ExportModal
-        open={exportOpen}
-        result={tab.result ?? null}
-        dbKind={profile?.dbKind ?? "mysql"}
-        database={tab.database}
-        schema={tab.schema}
-        defaultTableName={tab.tableName}
-        onClose={() => setExportOpen(false)}
-      />
+      {profile && importOpen && (
+        <ImportWizardModal
+          open
+          profile={profile}
+          database={tab.database}
+          schema={tab.schema}
+          availableTables={availableImportTables}
+          defaultTargetTable={tab.tableName}
+          onClose={() => {
+            setImportOpen(false);
+            void refreshTableDataTab(tab.id);
+          }}
+        />
+      )}
+
+      {profile && exportOpen && (
+        <ExportWizardModal
+          open
+          profile={profile}
+          database={tab.database}
+          schema={tab.schema}
+          availableObjects={availableExportObjects}
+          initialSelectedNames={[tab.tableName]}
+          onClose={() => setExportOpen(false)}
+        />
+      )}
 
       {sqlPreviewModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4">

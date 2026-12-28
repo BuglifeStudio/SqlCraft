@@ -285,6 +285,7 @@ interface WorkbenchState {
 
   setActiveTab: (tabId: string) => void;
   closeTab: (tabId: string) => void;
+  closeTabsWhere: (predicate: (tab: WorkspaceTab) => boolean) => void;
   openTableDataTab: (
     profileId: string,
     database: string,
@@ -299,6 +300,12 @@ interface WorkbenchState {
       filters?: FilterRule[];
       sorts?: SortRule[];
     }
+  ) => Promise<void>;
+  refreshTableDataTabsForTable: (
+    profileId: string,
+    database: string,
+    schema: string | null | undefined,
+    tableName: string
   ) => Promise<void>;
   applyGridChangeSet: (
     tabId: string,
@@ -408,13 +415,29 @@ interface WorkbenchState {
     profileId: string,
     database: string,
     schema: string | null | undefined,
-    tableName: string
+    tableName: string,
+    fkCheck?: "default" | "enable" | "disable"
+  ) => Promise<void>;
+  emptyTable: (
+    profileId: string,
+    database: string,
+    schema: string | null | undefined,
+    tableName: string,
+    fkCheck?: "default" | "enable" | "disable"
   ) => Promise<void>;
   truncateTable: (
     profileId: string,
     database: string,
     schema: string | null | undefined,
-    tableName: string
+    tableName: string,
+    fkCheck?: "default" | "enable" | "disable"
+  ) => Promise<void>;
+  duplicateTable: (
+    profileId: string,
+    database: string,
+    schema: string | null | undefined,
+    tableName: string,
+    withData: boolean
   ) => Promise<void>;
   renameTable: (
     profileId: string,
@@ -1452,6 +1475,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
   },
 
+  closeTabsWhere: (predicate) => {
+    set((state) => {
+      const shouldClose = (t: WorkspaceTab) => t.closable && predicate(t);
+      if (!state.tabs.some(shouldClose)) return state;
+      const firstRemovedIdx = state.tabs.findIndex(shouldClose);
+      const nextTabs = state.tabs.filter((t) => !shouldClose(t));
+      const activeStillExists = nextTabs.some((t) => t.id === state.activeTabId);
+      const nextActive = activeStillExists
+        ? state.activeTabId
+        : (nextTabs[Math.max(0, firstRemovedIdx - 1)] ?? nextTabs[0])?.id ?? "objects";
+      return { tabs: nextTabs, activeTabId: nextActive };
+    });
+  },
+
   openTableDataTab: async (profileId, database, schema, tableName) => {
     const tabId = `data::${profileId}::${database}::${schema || ""}::${tableName}`;
     const existing = get().tabs.find((t) => t.id === tabId);
@@ -1742,6 +1779,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       latencyMs: res.totalExecutionMs,
     });
     await get().refreshTableDataTab(tabId);
+  },
+
+  refreshTableDataTabsForTable: async (profileId, database, schema, tableName) => {
+    const normSchema = schema || "";
+    const matching = get().tabs.filter(
+      (t) =>
+        t.kind === "table-data" &&
+        t.profileId === profileId &&
+        t.database === database &&
+        (t.schema || "") === normSchema &&
+        t.tableName === tableName
+    );
+    for (const tab of matching) {
+      await get().refreshTableDataTab(tab.id);
+    }
   },
 
   openTableDesignTab: async (profileId, database, schema, tableName) => {
@@ -2458,6 +2510,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!profile) return;
     const isDemo = get().connectionStates[profileId] === "demo";
     const key = makeScopeKey(profileId, database, schema);
+    const normSchema = schema || "";
+
+    const closeMatchingRoutineTabs = () => {
+      get().closeTabsWhere(
+        (t) =>
+          t.kind === "routine-design" &&
+          t.profileId === profileId &&
+          t.database === database &&
+          (t.schema || "") === normSchema &&
+          t.routineName === routineName &&
+          t.routineType === routineType
+      );
+    };
 
     if (isDemo) {
       set((s) => ({
@@ -2466,6 +2531,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           [key]: (s.routinesByScope[key] ?? []).filter((r) => r.name !== routineName),
         },
       }));
+      closeMatchingRoutineTabs();
       return;
     }
 
@@ -2476,6 +2542,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       schema,
       `DROP ${routineType} ${target}`
     );
+    closeMatchingRoutineTabs();
     await get().loadScopeObjects(profileId, database, schema);
     get().appendLog({
       level: "warn",
@@ -3060,6 +3127,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     get().closeDatabase(profileId, dbName);
 
+    const closeDbTabs = () => {
+      get().closeTabsWhere(
+        (t) =>
+          t.kind !== "objects" &&
+          t.profileId === profileId &&
+          t.database === dbName
+      );
+    };
+
     if (isDemo) {
       set((s) => ({
         databasesByProfile: {
@@ -3074,6 +3150,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             ? null
             : s.selectedScope,
       }));
+      closeDbTabs();
       get().appendLog({
         level: "warn",
         profileName: profile.name,
@@ -3088,6 +3165,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     const sql = buildDropDatabaseSql(profile.dbKind, dbName);
     await tauriApi.executeQuery(profileId, null, null, sql);
+    closeDbTabs();
     set((s) => ({
       selectedScope:
         s.selectedScope?.profileId === profileId &&
@@ -3107,11 +3185,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
   },
 
-  dropTable: async (profileId, database, schema, tableName) => {
+  dropTable: async (profileId, database, schema, tableName, fkCheck = "default") => {
     const profile = get().getProfileById(profileId);
     if (!profile) return;
     const isDemo = get().connectionStates[profileId] === "demo";
     const key = makeScopeKey(profileId, database, schema);
+    const normSchema = schema || "";
+
+    const closeMatchingTableTabs = () => {
+      get().closeTabsWhere(
+        (t) =>
+          (t.kind === "table-data" || t.kind === "table-design") &&
+          t.profileId === profileId &&
+          t.database === database &&
+          (t.schema || "") === normSchema &&
+          t.tableName === tableName
+      );
+    };
 
     if (isDemo) {
       set((s) => ({
@@ -3120,6 +3210,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           [key]: (s.tablesByScope[key] ?? []).filter((t) => t.name !== tableName),
         },
       }));
+      closeMatchingTableTabs();
       get().appendLog({
         level: "warn",
         profileName: profile.name,
@@ -3128,8 +3219,37 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return;
     }
 
+    const fkDisableSql =
+      profile.dbKind === "sqlite"
+        ? "PRAGMA foreign_keys = OFF"
+        : profile.dbKind === "postgres"
+        ? "SET session_replication_role = replica"
+        : profile.dbKind === "mssql"
+        ? null
+        : "SET FOREIGN_KEY_CHECKS = 0";
+    const fkEnableSql =
+      profile.dbKind === "sqlite"
+        ? "PRAGMA foreign_keys = ON"
+        : profile.dbKind === "postgres"
+        ? "SET session_replication_role = origin"
+        : profile.dbKind === "mssql"
+        ? null
+        : "SET FOREIGN_KEY_CHECKS = 1";
+
     const target = formatQualifiedTable(profile.dbKind, database, schema, tableName);
-    await tauriApi.executeQuery(profileId, database, schema, `DROP TABLE ${target}`);
+    if (fkCheck === "enable" && fkEnableSql) {
+      await tauriApi.executeQuery(profileId, database, schema, fkEnableSql);
+    } else if (fkCheck === "disable" && fkDisableSql) {
+      await tauriApi.executeQuery(profileId, database, schema, fkDisableSql);
+    }
+    try {
+      await tauriApi.executeQuery(profileId, database, schema, `DROP TABLE ${target}`);
+    } finally {
+      if (fkCheck === "disable" && fkEnableSql) {
+        await tauriApi.executeQuery(profileId, database, schema, fkEnableSql).catch(() => {});
+      }
+    }
+    closeMatchingTableTabs();
     await get().loadScopeObjects(profileId, database, schema);
     get().appendLog({
       level: "warn",
@@ -3138,31 +3258,213 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
   },
 
-  truncateTable: async (profileId, database, schema, tableName) => {
+  emptyTable: async (profileId, database, schema, tableName, fkCheck = "default") => {
     const profile = get().getProfileById(profileId);
     if (!profile) return;
     const isDemo = get().connectionStates[profileId] === "demo";
 
     if (isDemo) {
       updateDemoTableRows(profile.dbKind, database, schema, tableName, []);
+      await get().refreshTableDataTabsForTable(profileId, database, schema, tableName);
       get().appendLog({
         level: "warn",
         profileName: profile.name,
-        message: tr(get().language, `[DEMO] Truncated table ${tableName}`, `[DEMO] 已清空資料表 ${tableName}`),
+        message: tr(get().language, `[DEMO] Emptied table ${tableName}`, `[DEMO] 已清空資料表 ${tableName}`),
       });
       return;
     }
 
+    const fkDisableSql =
+      profile.dbKind === "sqlite"
+        ? "PRAGMA foreign_keys = OFF"
+        : profile.dbKind === "postgres"
+        ? "SET session_replication_role = replica"
+        : profile.dbKind === "mssql"
+        ? null
+        : "SET FOREIGN_KEY_CHECKS = 0";
+    const fkEnableSql =
+      profile.dbKind === "sqlite"
+        ? "PRAGMA foreign_keys = ON"
+        : profile.dbKind === "postgres"
+        ? "SET session_replication_role = origin"
+        : profile.dbKind === "mssql"
+        ? null
+        : "SET FOREIGN_KEY_CHECKS = 1";
+
     const target = formatQualifiedTable(profile.dbKind, database, schema, tableName);
-    const truncateSql =
-      profile.dbKind === "sqlite" ? `DELETE FROM ${target}` : `TRUNCATE TABLE ${target}`;
-    await tauriApi.executeQuery(profileId, database, schema, truncateSql);
+    if (fkCheck === "enable" && fkEnableSql) {
+      await tauriApi.executeQuery(profileId, database, schema, fkEnableSql);
+    } else if (fkCheck === "disable" && fkDisableSql) {
+      await tauriApi.executeQuery(profileId, database, schema, fkDisableSql);
+    }
+    try {
+      await tauriApi.executeQuery(profileId, database, schema, `DELETE FROM ${target}`);
+    } finally {
+      if (fkCheck === "disable" && fkEnableSql) {
+        await tauriApi.executeQuery(profileId, database, schema, fkEnableSql).catch(() => {});
+      }
+    }
     await get().loadScopeObjects(profileId, database, schema);
+    await get().refreshTableDataTabsForTable(profileId, database, schema, tableName);
     get().appendLog({
       level: "warn",
       profileName: profile.name,
-      message: tr(get().language, `Truncated table ${tableName}`, `已清空資料表 ${tableName}`),
+      message: tr(get().language, `Emptied table ${tableName}`, `已清空資料表 ${tableName}`),
     });
+  },
+
+  truncateTable: async (profileId, database, schema, tableName, fkCheck = "default") => {
+    const profile = get().getProfileById(profileId);
+    if (!profile) return;
+    const isDemo = get().connectionStates[profileId] === "demo";
+
+    if (isDemo) {
+      updateDemoTableRows(profile.dbKind, database, schema, tableName, []);
+      await get().refreshTableDataTabsForTable(profileId, database, schema, tableName);
+      get().appendLog({
+        level: "warn",
+        profileName: profile.name,
+        message: tr(get().language, `[DEMO] Truncated table ${tableName}`, `[DEMO] 已截斷資料表 ${tableName}`),
+      });
+      return;
+    }
+
+    const fkDisableSql =
+      profile.dbKind === "sqlite"
+        ? "PRAGMA foreign_keys = OFF"
+        : profile.dbKind === "postgres"
+        ? "SET session_replication_role = replica"
+        : profile.dbKind === "mssql"
+        ? null
+        : "SET FOREIGN_KEY_CHECKS = 0";
+    const fkEnableSql =
+      profile.dbKind === "sqlite"
+        ? "PRAGMA foreign_keys = ON"
+        : profile.dbKind === "postgres"
+        ? "SET session_replication_role = origin"
+        : profile.dbKind === "mssql"
+        ? null
+        : "SET FOREIGN_KEY_CHECKS = 1";
+
+    const target = formatQualifiedTable(profile.dbKind, database, schema, tableName);
+    const truncateSql =
+      profile.dbKind === "sqlite" ? `DELETE FROM ${target}` : `TRUNCATE TABLE ${target}`;
+    if (fkCheck === "enable" && fkEnableSql) {
+      await tauriApi.executeQuery(profileId, database, schema, fkEnableSql);
+    } else if (fkCheck === "disable" && fkDisableSql) {
+      await tauriApi.executeQuery(profileId, database, schema, fkDisableSql);
+    }
+    try {
+      await tauriApi.executeQuery(profileId, database, schema, truncateSql);
+    } finally {
+      if (fkCheck === "disable" && fkEnableSql) {
+        await tauriApi.executeQuery(profileId, database, schema, fkEnableSql).catch(() => {});
+      }
+    }
+    await get().loadScopeObjects(profileId, database, schema);
+    await get().refreshTableDataTabsForTable(profileId, database, schema, tableName);
+    get().appendLog({
+      level: "warn",
+      profileName: profile.name,
+      message: tr(get().language, `Truncated table ${tableName}`, `已截斷資料表 ${tableName}`),
+    });
+  },
+
+  duplicateTable: async (profileId, database, schema, tableName, withData) => {
+    const profile = get().getProfileById(profileId);
+    if (!profile) return;
+    const isDemo = get().connectionStates[profileId] === "demo";
+    const key = makeScopeKey(profileId, database, schema);
+    const currentTables = get().tablesByScope[key] ?? [];
+    const existingNames = new Set(currentTables.map((t) => t.name.toLowerCase()));
+    let copyIndex = 1;
+    while (existingNames.has(`${tableName}_copy${copyIndex}`.toLowerCase())) {
+      copyIndex += 1;
+    }
+    const newTableName = `${tableName}_copy${copyIndex}`;
+    const modeLabelEn = withData ? "structure & data" : "structure only";
+    const modeLabelZh = withData ? "結構和資料" : "僅結構";
+
+    if (isDemo) {
+      const srcTable = currentTables.find((t) => t.name === tableName);
+      set((s) => ({
+        tablesByScope: {
+          ...s.tablesByScope,
+          [key]: [
+            ...(s.tablesByScope[key] ?? []),
+            srcTable
+              ? { ...srcTable, name: newTableName, rowsEstimate: withData ? srcTable.rowsEstimate : 0 }
+              : { name: newTableName, database, schema: schema ?? null, rowsEstimate: 0, engine: "", comment: "" },
+          ],
+        },
+      }));
+      get().appendLog({
+        level: "info",
+        profileName: profile.name,
+        message: tr(
+          get().language,
+          `[DEMO] Duplicated table ${tableName} -> ${newTableName} (${modeLabelEn})`,
+          `[DEMO] 已複製資料表 ${tableName} -> ${newTableName}（${modeLabelZh}）`
+        ),
+      });
+      return;
+    }
+
+    const src = formatQualifiedTable(profile.dbKind, database, schema, tableName);
+    const dst = formatQualifiedTable(profile.dbKind, database, schema, newTableName);
+    const statements: string[] = [];
+
+    if (profile.dbKind === "postgres") {
+      statements.push(`CREATE TABLE ${dst} (LIKE ${src} INCLUDING ALL)`);
+      if (withData) {
+        statements.push(`INSERT INTO ${dst} SELECT * FROM ${src}`);
+      }
+    } else if (profile.dbKind === "sqlite") {
+      statements.push(
+        withData
+          ? `CREATE TABLE ${dst} AS SELECT * FROM ${src}`
+          : `CREATE TABLE ${dst} AS SELECT * FROM ${src} WHERE 1 = 0`
+      );
+    } else if (profile.dbKind === "mssql") {
+      statements.push(
+        withData
+          ? `SELECT * INTO ${dst} FROM ${src}`
+          : `SELECT * INTO ${dst} FROM ${src} WHERE 1 = 0`
+      );
+    } else {
+      // MySQL / MariaDB
+      statements.push(`CREATE TABLE ${dst} LIKE ${src}`);
+      if (withData) {
+        statements.push(`INSERT INTO ${dst} SELECT * FROM ${src}`);
+      }
+    }
+
+    try {
+      for (const sql of statements) {
+        await tauriApi.executeQuery(profileId, database, schema, sql);
+      }
+      await get().loadScopeObjects(profileId, database, schema);
+      get().appendLog({
+        level: "info",
+        profileName: profile.name,
+        message: tr(
+          get().language,
+          `Duplicated table ${tableName} -> ${newTableName} (${modeLabelEn})`,
+          `已複製資料表 ${tableName} -> ${newTableName}（${modeLabelZh}）`
+        ),
+      });
+    } catch (err) {
+      get().appendLog({
+        level: "error",
+        profileName: profile.name,
+        message: tr(
+          get().language,
+          `Failed to duplicate table ${tableName}: ${String(err)}`,
+          `複製資料表 ${tableName} 失敗：${String(err)}`
+        ),
+      });
+      throw err;
+    }
   },
 
   renameTable: async (profileId, database, schema, oldName, newName) => {

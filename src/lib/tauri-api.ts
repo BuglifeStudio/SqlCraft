@@ -444,4 +444,80 @@ export const tauriApi = {
     }
     return invoke<string | null>("pick_ssh_key_file");
   },
+
+  async getDefaultExportDir(): Promise<string> {
+    if (!isTauriRuntime()) {
+      return "";
+    }
+    return invoke<string>("get_default_export_dir");
+  },
+
+  async pickSavePath(
+    defaultName: string,
+    filterName?: string,
+    extensions?: string[]
+  ): Promise<string | null> {
+    if (!isTauriRuntime()) {
+      return null;
+    }
+    return invoke<string | null>("pick_save_path", {
+      defaultName,
+      filterName: filterName ?? null,
+      extensions: extensions ?? null,
+    });
+  },
+
+  async pickFolderPath(): Promise<string | null> {
+    if (!isTauriRuntime()) {
+      return null;
+    }
+    return invoke<string | null>("pick_folder_path");
+  },
+
+  async writeExportFile(
+    path: string,
+    content: string,
+    encoding?: string,
+    append = false
+  ): Promise<void> {
+    if (!isTauriRuntime()) {
+      // Browser preview fallback: trigger download
+      const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = path.split(/[\\/]/).pop() || "export.txt";
+      a.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+    return invoke<void>("write_export_file", {
+      path,
+      content,
+      encoding: encoding ?? "utf-8",
+      append,
+    });
+  },
+
+  async pickImportFiles(): Promise<string[]> {
+    if (!isTauriRuntime()) {
+      return [];
+    }
+    return invoke<string[]>("pick_import_files");
+  },
+
+  async readImportFile(
+    path: string,
+    encoding = "auto"
+  ): Promise<{
+    path: string;
+    fileName: string;
+    content: string;
+    detectedEncoding: string;
+  }> {
+    if (!isTauriRuntime()) {
+      throw new Error("Reading local import files requires the Tauri runtime.");
+    }
+    return invoke("read_import_file", { path, encoding });
+  },
 };

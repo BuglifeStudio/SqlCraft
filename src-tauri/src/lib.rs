@@ -63,6 +63,12 @@ pub fn run() {
             commands::pick_sqlite_file,
             commands::save_text_file,
             commands::pick_ssh_key_file,
+            commands::get_default_export_dir,
+            commands::pick_save_path,
+            commands::pick_folder_path,
+            commands::write_export_file,
+            commands::pick_import_files,
+            commands::read_import_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SqlCraft Tauri application");

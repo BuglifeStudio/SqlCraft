@@ -5,6 +5,28 @@ All notable changes to **SqlCraft** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Export Wizard (`ExportWizardModal.tsx`, `commands.rs`, `lib.rs`, `tauri-api.ts`, `ConnectionTree.tsx`, `ObjectListPane.tsx`, `DataViewerGrid.tsx`)**: Added a Navicat-style multi-step Export Wizard supporting **TXT**, **CSV**, **JSON** (array or legacy `"RECORDS"` key), **XML** (element or attribute format), **HTML** (styled table), and **SQL** (`INSERT INTO` script) formats, complete with per-format additional options, column selection, timestamped filenames, append mode, and native file/folder pickers.
+- **Full Export Encoding Support (`Cargo.toml`, `commands.rs`, `ExportWizardModal.tsx`)**: Added direct `encoding_rs = "0.8"` support with 39 selectable encodings (UTF-8, UTF-8 with BOM, UTF-16 LE/BE, Big5, GBK, GB18030, Shift-JIS, EUC-JP, ISO-2022-JP, EUC-KR, Windows code pages, ISO-8859, KOI8, Mac) and dynamic XML/HTML charset headers.
+- **Import Wizard (`ImportWizardModal.tsx`, `commands.rs`, `lib.rs`, `tauri-api.ts`, `ConnectionTree.tsx`, `ObjectListPane.tsx`, `DataViewerGrid.tsx`)**: Added a 4-step Import Wizard supporting **TXT**, **CSV** (RFC-4180), **JSON**, and **XML** files with BOM/encoding auto-detection, field mapping & primary key toggles, 100-row preview, 6 import modes (`Append`, `Update`, `Append or Update`, `Append/No Update`, `Delete`, `Copy`), extended insert batching, foreign key check toggle, and automatic refresh of open table tabs after import.
+- **Row Multi-Selection & Batch Delete (`DataViewerGrid.tsx`)**: Added row-header (`#`) click selection supporting single click, `Ctrl/Cmd+Click` multi-select, and `Shift+Click` range select, wired to both the bottom toolbar delete button and right-click context menus (on cells and row headers).
+- **Duplicate Table Submenu (`ContextMenu.tsx`, `workbenchStore.ts`, `ConnectionTree.tsx`, `ObjectListPane.tsx`)**: Added submenu support to `ContextMenu` and a `Duplicate Table` (`Structure and Data` / `Structure Only`) action creating `<tableName>_copy1`, `<tableName>_copy2`, etc. across MySQL/MariaDB, PostgreSQL, SQLite, and MSSQL.
+- **Separate Empty Table & Truncate Table Actions (`workbenchStore.ts`, `ConnectionTree.tsx`, `ObjectListPane.tsx`)**: Split `Empty Table` (`DELETE FROM`) from `Truncate Table` (`TRUNCATE TABLE`).
+- **Navicat-Style Danger Confirmation Dialog (`TableDangerConfirmModal.tsx`, `workbenchStore.ts`)**: Replaced plain delete/empty/truncate dialogs with a warning modal featuring a `Foreign Key Check` (`Default` / `Enable` / `Disable`) selector and a required permanence acknowledgment checkbox.
+- **Auto-Close & Auto-Refresh Tabs (`workbenchStore.ts`, `ConnectionTree.tsx`, `ImportWizardModal.tsx`, `App.tsx`)**: Automatically close open tabs when dropping tables, views, routines, or databases; automatically refresh open table data tabs after `DELETE`, `TRUNCATE`, or import; and added global `F5` (Windows/Linux) / `Cmd+R` (macOS) shortcut to refresh the active tab.
+- **View Wizard Menus & Resizable Object List Columns (`ObjectListPane.tsx`, `ConnectionTree.tsx`)**: Added Import/Export Wizard actions to View context menus and made all Object List columns resizable (with a wider `185px` default `Modified` column so timestamps stay on one line).
+
+### Changed
+- **Windows Installer Targets (`src-tauri/tauri.windows.conf.json`, `.github/workflows/release.yml`)**: Stopped building `.msi` installers on Windows both locally and in GitHub Actions; only NSIS (`*-setup.exe`) is built now.
+- **Objects Tab Toolbar (`ObjectListPane.tsx`)**: Simplified the toolbar to Navicat's core actions (`Open`, `Design`, `New`, `Delete`, `Import Wizard`, `Export Wizard`) plus the search box, removing `New Query`, `Refresh`, category switcher pills, and List/Grid toggle.
+- **Data Viewer Column Headers & Alignment (`DataViewerGrid.tsx`, `ObjectListPane.tsx`)**: Changed table column headers to a two-line layout showing the full `columnType` with length (e.g. `bigint(20)`, `varchar(100)`), formatted `Data Length` as integer `B`/`KB`/`MB`/`GB`, and right-aligned numeric columns.
+
+### Fixed
+- **Import/Export Icons (`ConnectionTree.tsx`, `ObjectListPane.tsx`, `DataViewerGrid.tsx`)**: Swapped inverted icons so Import uses `Download` (arrow in) and Export uses `Upload` (arrow out).
+- **Status Bar Encoding Padding (`App.tsx`)**: Widened the bottom-right encoding and latency status cells (`min-w-[84px]` and `min-w-[72px]` with `whitespace-nowrap`) so `utf8mb4` is no longer cramped against the window corner.
+
 ## [0.1.5] - 2026-12-28
 
 ### Added

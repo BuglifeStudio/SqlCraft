@@ -5,6 +5,7 @@ import {
   Columns3,
   Copy,
   Database,
+  Download,
   Edit3,
   FolderOpen,
   KeyRound,
@@ -19,6 +20,7 @@ import {
   Server,
   Terminal,
   Trash2,
+  Upload,
   X,
   XCircle,
 } from "lucide-react";
@@ -44,6 +46,12 @@ import type { ColumnInfo, ConnectionProfile, DatabaseInfo } from "../types/datab
 import { isMacOS } from "../utils/platform";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { DbEngineIcon } from "./DbEngineIcon";
+import { ExportWizardModal, type ExportWizardTarget } from "./ExportWizardModal";
+import { ImportWizardModal } from "./ImportWizardModal";
+import {
+  TableDangerConfirmModal,
+  type ForeignKeyCheckMode,
+} from "./TableDangerConfirmModal";
 import {
   FunctionWizardModal,
   shouldShowFunctionWizard,
@@ -252,10 +260,13 @@ export function ConnectionTree({ width }: ConnectionTreeProps) {
     openSavedQueryTab,
     deleteSavedQuery,
     dropTable,
+    emptyTable,
     truncateTable,
+    duplicateTable,
     renameTable,
     renameView,
     dropRoutine,
+    closeTabsWhere,
     renameRoutine,
     appendLog,
   } = useWorkbenchStore();
@@ -304,6 +315,67 @@ export function ConnectionTree({ width }: ConnectionTreeProps) {
     submitting?: boolean;
   } | null>(null);
 
+  const [exportWizard, setExportWizard] = useState<{
+    profile: ConnectionProfile;
+    database: string;
+    schema: string | null;
+    availableObjects: ExportWizardTarget[];
+    initialSelectedNames: string[];
+  } | null>(null);
+  const [importWizard, setImportWizard] = useState<{
+    profile: ConnectionProfile;
+    database: string;
+    schema: string | null;
+    availableTables: string[];
+    defaultTargetTable?: string;
+  } | null>(null);
+
+  const openImportWizardForScope = (
+    profile: ConnectionProfile,
+    database: string,
+    schema: string | null,
+    targetTable?: string
+  ) => {
+    const scopeKey = makeScopeKey(profile.id, database, schema);
+    const scopeTables = (tablesByScope[scopeKey] ?? []).map((t) => t.name);
+    const availableTables =
+      targetTable && !scopeTables.includes(targetTable)
+        ? [targetTable, ...scopeTables]
+        : scopeTables;
+    setImportWizard({
+      profile,
+      database,
+      schema,
+      availableTables,
+      defaultTargetTable: targetTable,
+    });
+  };
+
+  const openExportWizardForScope = (
+    profile: ConnectionProfile,
+    database: string,
+    schema: string | null,
+    selectedName?: string
+  ) => {
+    const scopeKey = makeScopeKey(profile.id, database, schema);
+    const tbls: ExportWizardTarget[] = (tablesByScope[scopeKey] ?? []).map((t) => ({
+      kind: "table",
+      name: t.name,
+    }));
+    const vws: ExportWizardTarget[] = (viewsByScope[scopeKey] ?? []).map((v) => ({
+      kind: "view",
+      name: v.name,
+    }));
+    const all = [...tbls, ...vws];
+    setExportWizard({
+      profile,
+      database,
+      schema,
+      availableObjects: all,
+      initialSelectedNames: selectedName ? [selectedName] : [],
+    });
+  };
+
   // Confirmation Modal state (Drop Database / Delete Connection / Drop or Truncate Table / Drop View / Drop Routine)
   const [confirmModal, setConfirmModal] = useState<
     | {
@@ -320,7 +392,7 @@ export function ConnectionTree({ width }: ConnectionTreeProps) {
         error: string | null;
       }
     | {
-        kind: "drop-table" | "truncate-table" | "drop-view";
+        kind: "drop-table" | "empty-table" | "truncate-table" | "drop-view";
         profile: ConnectionProfile;
         database: string;
         schema: string | null;
@@ -1048,6 +1120,20 @@ export function ConnectionTree({ width }: ConnectionTreeProps) {
                               icon: <Copy className="h-3.5 w-3.5" />,
                               onClick: () => void navigator.clipboard?.writeText(objName),
                             },
+                            {
+                              id: "import-wizard-view",
+                              label: language === "en" ? "Import Wizard..." : "匯入精靈...",
+                              icon: <Download className="h-3.5 w-3.5 text-[#2563eb]" />,
+                              onClick: () =>
+                                openImportWizardForScope(profile, database, schema, objName),
+                            },
+                            {
+                              id: "export-wizard-view",
+                              label: language === "en" ? "Export Wizard..." : "匯出精靈...",
+                              icon: <Upload className="h-3.5 w-3.5 text-[#059669]" />,
+                              onClick: () =>
+                                openExportWizardForScope(profile, database, schema, objName),
+                            },
                             { id: "div-v2", divider: true },
                             {
                               id: "drop-view",
@@ -1126,15 +1212,64 @@ export function ConnectionTree({ width }: ConnectionTreeProps) {
                                 }),
                             },
                             {
+                              id: "duplicate-table",
+                              label: language === "en" ? "Duplicate Table" : "複製資料表",
+                              icon: <Copy className="h-3.5 w-3.5 text-[#2563eb]" />,
+                              children: [
+                                {
+                                  id: "duplicate-table-structure-and-data",
+                                  label: language === "en" ? "Structure and Data" : "結構和資料",
+                                  onClick: () =>
+                                    void duplicateTable(profile.id, database, schema, objName, true),
+                                },
+                                {
+                                  id: "duplicate-table-structure-only",
+                                  label: language === "en" ? "Structure Only" : "僅結構",
+                                  onClick: () =>
+                                    void duplicateTable(profile.id, database, schema, objName, false),
+                                },
+                              ],
+                            },
+                            {
                               id: "copy-name",
                               label: language === "en" ? "Copy Table Name" : "複製資料表名稱",
                               icon: <Copy className="h-3.5 w-3.5" />,
                               onClick: () => void navigator.clipboard?.writeText(objName),
                             },
+                            {
+                              id: "import-wizard-table",
+                              label: language === "en" ? "Import Wizard..." : "匯入精靈...",
+                              icon: <Download className="h-3.5 w-3.5 text-[#2563eb]" />,
+                              onClick: () =>
+                                openImportWizardForScope(profile, database, schema, objName),
+                            },
+                            {
+                              id: "export-wizard-table",
+                              label: language === "en" ? "Export Wizard..." : "匯出精靈...",
+                              icon: <Upload className="h-3.5 w-3.5 text-[#059669]" />,
+                              onClick: () =>
+                                openExportWizardForScope(profile, database, schema, objName),
+                            },
                             { id: "div-t2", divider: true },
                             {
+                              id: "empty-table",
+                              label: language === "en" ? "Empty Table (DELETE)" : "清空資料表 (Delete)",
+                              icon: <Trash2 className="h-3.5 w-3.5 text-[#d97706]" />,
+                              danger: true,
+                              onClick: () =>
+                                setConfirmModal({
+                                  kind: "empty-table",
+                                  profile,
+                                  database,
+                                  schema,
+                                  tableName: objName,
+                                  submitting: false,
+                                  error: null,
+                                }),
+                            },
+                            {
                               id: "truncate-table",
-                              label: language === "en" ? "Truncate Table" : "清空資料表 (Truncate)",
+                              label: language === "en" ? "Truncate Table" : "截斷資料表 (Truncate)",
                               icon: <Trash2 className="h-3.5 w-3.5 text-[#d97706]" />,
                               danger: true,
                               onClick: () =>
@@ -1460,7 +1595,7 @@ export function ConnectionTree({ width }: ConnectionTreeProps) {
     }
   };
 
-  const handleConfirmDelete = async () => {
+  const handleConfirmDelete = async (fkCheck: ForeignKeyCheckMode = "default") => {
     if (!confirmModal || confirmModal.submitting) return;
     setConfirmModal((prev) => (prev ? { ...prev, submitting: true, error: null } : null));
     try {
@@ -1471,14 +1606,24 @@ export function ConnectionTree({ width }: ConnectionTreeProps) {
           confirmModal.profile.id,
           confirmModal.database,
           confirmModal.schema,
-          confirmModal.tableName
+          confirmModal.tableName,
+          fkCheck
+        );
+      } else if (confirmModal.kind === "empty-table") {
+        await emptyTable(
+          confirmModal.profile.id,
+          confirmModal.database,
+          confirmModal.schema,
+          confirmModal.tableName,
+          fkCheck
         );
       } else if (confirmModal.kind === "truncate-table") {
         await truncateTable(
           confirmModal.profile.id,
           confirmModal.database,
           confirmModal.schema,
-          confirmModal.tableName
+          confirmModal.tableName,
+          fkCheck
         );
       } else if (confirmModal.kind === "drop-view") {
         const isDemo = connectionStates[confirmModal.profile.id] === "demo";
@@ -1496,6 +1641,16 @@ export function ConnectionTree({ width }: ConnectionTreeProps) {
             dropSql
           );
         }
+        const normSchema = confirmModal.schema || "";
+        closeTabsWhere(
+          (t) =>
+            t.kind !== "objects" &&
+            t.profileId === confirmModal.profile.id &&
+            t.database === confirmModal.database &&
+            (t.schema || "") === normSchema &&
+            ((t.kind === "view-design" && t.viewName === confirmModal.tableName) ||
+              (t.kind === "table-data" && t.tableName === confirmModal.tableName))
+        );
         await loadScopeObjects(
           confirmModal.profile.id,
           confirmModal.database,
@@ -2328,8 +2483,28 @@ export function ConnectionTree({ width }: ConnectionTreeProps) {
         />
       )}
 
-      {/* Delete Database / Connection Confirmation Modal */}
-      {confirmModal && (
+      {/* Delete Database / Connection / Table Confirmation Modal */}
+      {confirmModal &&
+      (confirmModal.kind === "drop-table" ||
+        confirmModal.kind === "empty-table" ||
+        confirmModal.kind === "truncate-table") ? (
+        <TableDangerConfirmModal
+          kind={
+            confirmModal.kind === "empty-table"
+              ? "empty"
+              : confirmModal.kind === "truncate-table"
+              ? "truncate"
+              : "drop"
+          }
+          tableName={confirmModal.tableName}
+          language={language}
+          submitting={confirmModal.submitting}
+          error={confirmModal.error}
+          onCancel={() => setConfirmModal(null)}
+          onConfirm={(fkCheck) => void handleConfirmDelete(fkCheck)}
+        />
+      ) : (
+        confirmModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
           <div className="w-full max-w-sm rounded-lg border border-[#cbd5e1] bg-white shadow-2xl text-xs">
             <div className="flex items-center justify-between border-b border-[#e2e8f0] px-4 py-2.5 font-semibold text-[#dc2626]">
@@ -2348,10 +2523,14 @@ export function ConnectionTree({ width }: ConnectionTreeProps) {
                     ? isEn
                       ? "Drop Table"
                       : "刪除資料表 (DROP TABLE)"
+                    : confirmModal.kind === "empty-table"
+                    ? isEn
+                      ? "Empty Table (DELETE FROM)"
+                      : "清空資料表 (DELETE FROM)"
                     : confirmModal.kind === "truncate-table"
                     ? isEn
                       ? "Truncate Table"
-                      : "清空資料表 (TRUNCATE TABLE)"
+                      : "截斷資料表 (TRUNCATE TABLE)"
                     : confirmModal.kind === "drop-view"
                     ? isEn
                       ? "Drop View"
@@ -2387,10 +2566,14 @@ export function ConnectionTree({ width }: ConnectionTreeProps) {
                   ? isEn
                     ? `Are you sure you want to permanently drop table "${confirmModal.tableName}"? Both structure and all data will be lost.`
                     : `確定要永久刪除資料表「${confirmModal.tableName}」嗎？資料表結構與所有資料將會遺失且無法復原。`
+                  : confirmModal.kind === "empty-table"
+                  ? isEn
+                    ? `Are you sure you want to empty table "${confirmModal.tableName}" using DELETE FROM? All rows in this table will be deleted.`
+                    : `確定要清空資料表「${confirmModal.tableName}」（執行 DELETE FROM）嗎？此資料表內的所有資料列將會被刪除且無法復原。`
                   : confirmModal.kind === "truncate-table"
                   ? isEn
                     ? `Are you sure you want to truncate table "${confirmModal.tableName}"? All rows in this table will be permanently deleted.`
-                    : `確定要清空資料表「${confirmModal.tableName}」嗎？此資料表內的所有資料列將會被永久刪除且無法復原。`
+                    : `確定要截斷資料表「${confirmModal.tableName}」（執行 TRUNCATE TABLE）嗎？此資料表內的所有資料列將會被永久刪除且無法復原。`
                   : confirmModal.kind === "drop-view"
                   ? isEn
                     ? `Are you sure you want to drop view "${confirmModal.tableName}"?`
@@ -2430,6 +2613,29 @@ export function ConnectionTree({ width }: ConnectionTreeProps) {
             </div>
           </div>
         </div>
+        )
+      )}
+      {importWizard && (
+        <ImportWizardModal
+          open
+          profile={importWizard.profile}
+          database={importWizard.database}
+          schema={importWizard.schema}
+          availableTables={importWizard.availableTables}
+          defaultTargetTable={importWizard.defaultTargetTable}
+          onClose={() => setImportWizard(null)}
+        />
+      )}
+      {exportWizard && (
+        <ExportWizardModal
+          open
+          profile={exportWizard.profile}
+          database={exportWizard.database}
+          schema={exportWizard.schema}
+          availableObjects={exportWizard.availableObjects}
+          initialSelectedNames={exportWizard.initialSelectedNames}
+          onClose={() => setExportWizard(null)}
+        />
       )}
     </aside>
   );

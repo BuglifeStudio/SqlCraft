@@ -1,20 +1,20 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t } from "../lib/i18n";
-import { formatQualifiedTable, hasSchemaHierarchy } from "../lib/sql-builder";
+import { formatQualifiedTable } from "../lib/sql-builder";
 import {
   Copy,
+  Download,
   Edit3,
   Eye,
   FileCode2,
-  LayoutGrid,
-  List,
+  MinusCircle,
   Play,
   Plus,
-  RefreshCw,
   Search,
   Table2,
   Terminal,
   Trash2,
+  Upload,
 } from "lucide-react";
 import {
   makeDbKey,
@@ -24,12 +24,16 @@ import {
 } from "../store/workbenchStore";
 import { isMacOS } from "../utils/platform";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
+import { ExportWizardModal, type ExportWizardTarget } from "./ExportWizardModal";
+import { ImportWizardModal } from "./ImportWizardModal";
+import { TableDangerConfirmModal } from "./TableDangerConfirmModal";
 
 function formatBytes(bytes?: number | null): string {
   if (bytes == null) return "-";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${Math.round(bytes / (1024 * 1024))} MB`;
+  return `${Math.round(bytes / (1024 * 1024 * 1024))} GB`;
 }
 
 export function ObjectListPane() {
@@ -49,10 +53,7 @@ export function ObjectListPane() {
     objectFilter,
     objectViewMode,
     setObjectFilter,
-    setObjectViewMode,
-    selectScope,
     selectObject,
-    loadScopeObjects,
     openDatabase,
     openConnectionModal,
     language,
@@ -64,7 +65,9 @@ export function ObjectListPane() {
     openSavedQueryTab,
     deleteSavedQuery,
     dropTable,
+    emptyTable,
     truncateTable,
+    duplicateTable,
     renameTable,
     getTableDdl,
   } = useWorkbenchStore();
@@ -75,12 +78,82 @@ export function ObjectListPane() {
     items: ContextMenuItem[];
   } | null>(null);
   const [dumpDdl, setDumpDdl] = useState<{ title: string; sql: string } | null>(null);
+  const [exportWizardOpen, setExportWizardOpen] = useState<string[] | null>(null);
+  const [importWizardTarget, setImportWizardTarget] = useState<string | null>(null);
+  const [colWidths, setColWidths] = useState<Record<string, number>>({
+    "tables:name": 242,
+    "tables:rows": 84,
+    "tables:dataLength": 98,
+    "tables:engine": 96,
+    "tables:modified": 185,
+    "views:name": 260,
+    "views:definer": 160,
+    "views:updatable": 100,
+    "routines:name": 240,
+    "routines:type": 100,
+    "routines:returnType": 140,
+    "routines:definer": 140,
+    "sequences:name": 260,
+    "sequences:dataType": 120,
+    "queries:name": 240,
+    "queries:modified": 185,
+  });
+  const resizingColRef = useRef<{
+    colKey: string;
+    startX: number;
+    startWidth: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!resizingColRef.current) return;
+      const { colKey, startX, startWidth } = resizingColRef.current;
+      const next = Math.max(60, Math.min(600, startWidth + (e.clientX - startX)));
+      setColWidths((prev) => ({ ...prev, [colKey]: next }));
+    };
+    const onUp = () => {
+      resizingColRef.current = null;
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, []);
+
+  const renderResizableTh = (
+    colKey: string,
+    label: string,
+    fallbackWidth: number,
+    align: "left" | "right" = "left"
+  ) => {
+    const w = colWidths[colKey] ?? fallbackWidth;
+    return (
+      <th
+        style={{ width: w }}
+        className={`relative border-r border-[#e2e8f0] px-2.5 font-medium select-none whitespace-nowrap ${
+          align === "right" ? "text-right" : "text-left"
+        }`}
+      >
+        <span className="truncate block">{label}</span>
+        <div
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            resizingColRef.current = { colKey, startX: e.clientX, startWidth: w };
+          }}
+          className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-[#60a5fa]"
+        />
+      </th>
+    );
+  };
   const [renameTarget, setRenameTarget] = useState<{
     oldName: string;
     newName: string;
   } | null>(null);
   const [tableConfirm, setTableConfirm] = useState<{
-    kind: "drop" | "truncate";
+    kind: "drop" | "empty" | "truncate";
     profileId: string;
     database: string;
     schema: string | null;
@@ -294,15 +367,62 @@ export function ObjectListPane() {
             },
           },
           {
+            id: "duplicate",
+            label: language === "en" ? "Duplicate Table" : "複製資料表",
+            icon: <Copy className="h-3.5 w-3.5 text-[#2563eb]" />,
+            children: [
+              {
+                id: "duplicate-structure-and-data",
+                label: language === "en" ? "Structure and Data" : "結構和資料",
+                onClick: () =>
+                  void duplicateTable(profile.id, database, schema, objName, true),
+              },
+              {
+                id: "duplicate-structure-only",
+                label: language === "en" ? "Structure Only" : "僅結構",
+                onClick: () =>
+                  void duplicateTable(profile.id, database, schema, objName, false),
+              },
+            ],
+          },
+          {
             id: "copy",
             label: language === "en" ? "Copy Name" : "複製名稱",
             icon: <Copy className="h-3.5 w-3.5" />,
             onClick: () => void navigator.clipboard?.writeText(objName),
           },
+          {
+            id: "import-wizard",
+            label: language === "en" ? "Import Wizard..." : "匯入精靈...",
+            icon: <Download className="h-3.5 w-3.5 text-[#2563eb]" />,
+            onClick: () => setImportWizardTarget(objName),
+          },
+          {
+            id: "export-wizard",
+            label: language === "en" ? "Export Wizard..." : "匯出精靈...",
+            icon: <Upload className="h-3.5 w-3.5 text-[#059669]" />,
+            onClick: () => setExportWizardOpen([objName]),
+          },
           { id: "div2", divider: true },
           {
+            id: "empty",
+            label: language === "en" ? "Empty Table (DELETE)" : "清空資料表 (DELETE)",
+            icon: <Trash2 className="h-3.5 w-3.5 text-[#d97706]" />,
+            danger: true,
+            onClick: () =>
+              setTableConfirm({
+                kind: "empty",
+                profileId: profile.id,
+                database,
+                schema,
+                tableName: objName,
+                submitting: false,
+                error: null,
+              }),
+          },
+          {
             id: "truncate",
-            label: language === "en" ? "Truncate Table" : "清空資料表 (TRUNCATE)",
+            label: language === "en" ? "Truncate Table" : "截斷資料表 (TRUNCATE)",
             icon: <Trash2 className="h-3.5 w-3.5" />,
             danger: true,
             onClick: () =>
@@ -348,6 +468,20 @@ export function ObjectListPane() {
                   onClick: () =>
                     void openTableDataTab(profile.id, database, schema, objName),
                 },
+                { id: "div-v-wiz", divider: true },
+                {
+                  id: "import-wizard-view",
+                  label: language === "en" ? "Import Wizard..." : "匯入精靈...",
+                  icon: <Download className="h-3.5 w-3.5 text-[#2563eb]" />,
+                  onClick: () => setImportWizardTarget(objName),
+                },
+                {
+                  id: "export-wizard-view",
+                  label: language === "en" ? "Export Wizard..." : "匯出精靈...",
+                  icon: <Upload className="h-3.5 w-3.5 text-[#059669]" />,
+                  onClick: () => setExportWizardOpen([objName]),
+                },
+                { id: "div-v-copy", divider: true },
               ]
             : []),
           {
@@ -453,68 +587,55 @@ export function ObjectListPane() {
           )}
           <button
             type="button"
-            onClick={() => openQueryTab(profile.id, database, schema)}
-            className={`flex shrink-0 items-center gap-1 px-2 py-0.5 whitespace-nowrap ${
+            disabled={!selectedObjName || category !== "tables"}
+            onClick={() =>
+              selectedObjName &&
+              setTableConfirm({
+                kind: "drop",
+                profileId: profile.id,
+                database,
+                schema,
+                tableName: selectedObjName,
+                submitting: false,
+                error: null,
+              })
+            }
+            className={`flex shrink-0 items-center gap-1 px-2 py-0.5 whitespace-nowrap disabled:opacity-40 ${
               isMac ? "rounded-md hover:bg-black/6" : "rounded hover:bg-[#e2e8f0]"
             }`}
           >
-            <Plus className="h-3 w-3 shrink-0 text-[#16a34a]" />
-            <span>{t(language, "newQuery")}</span>
+            <MinusCircle className="h-3 w-3 shrink-0 text-[#dc2626]" />
+            <span>{language === "en" ? "Delete Table" : "刪除資料表"}</span>
           </button>
           <button
             type="button"
-            onClick={() => void loadScopeObjects(profile.id, database, schema)}
-            className={`flex shrink-0 items-center gap-1 px-2 py-0.5 whitespace-nowrap ${
+            disabled={category !== "tables" && category !== "views"}
+            onClick={() =>
+              setImportWizardTarget(
+                selectedObjName || tables[0]?.name || views[0]?.name || ""
+              )
+            }
+            className={`flex shrink-0 items-center gap-1 px-2 py-0.5 whitespace-nowrap disabled:opacity-40 ${
               isMac ? "rounded-md hover:bg-black/6" : "rounded hover:bg-[#e2e8f0]"
             }`}
           >
-            <RefreshCw className="h-3 w-3 shrink-0 text-[#475569]" />
-            <span>{t(language, "refresh")}</span>
+            <Download className="h-3 w-3 shrink-0 text-[#2563eb]" />
+            <span>{language === "en" ? "Import Wizard" : "匯入精靈"}</span>
           </button>
-
-          <span className="mx-1 h-3.5 border-l border-[#cbd5e1]" />
-
-          {/* Category Switcher */}
-          {(
-            [
-              { id: "tables", label: t(language, "tables") },
-              { id: "views", label: t(language, "views") },
-              { id: "routines", label: t(language, "routines") },
-              ...(hasSchemaHierarchy(profile.dbKind)
-                ? [{ id: "sequences", label: t(language, "sequences") }]
-                : []),
-              { id: "queries", label: t(language, "queries") },
-            ] as { id: ObjectCategory; label: string }[]
-          ).map((cat) => (
-            <button
-              key={cat.id}
-              type="button"
-              onClick={() =>
-                void selectScope({
-                  profileId: profile.id,
-                  database,
-                  schema,
-                  category: cat.id,
-                })
-              }
-              className={`px-2 py-0.5 text-[11px] ${
-                isMac ? "rounded-md" : "rounded"
-              } ${
-                category === cat.id
-                  ? isMac
-                    ? "bg-white font-semibold text-[#0066cc] shadow-sm ring-1 ring-black/8"
-                    : "bg-[#dbeafe] font-semibold text-[#1d4ed8]"
-                  : isMac
-                  ? "text-[#48484a] hover:bg-black/6"
-                  : "text-[#475569] hover:bg-[#e2e8f0]"
-              }`}
-            >
-              {cat.label}
-            </button>
-          ))}
+          <button
+            type="button"
+            disabled={category !== "tables" && category !== "views"}
+            onClick={() => setExportWizardOpen(selectedObjName ? [selectedObjName] : [])}
+            className={`flex shrink-0 items-center gap-1 px-2 py-0.5 whitespace-nowrap disabled:opacity-40 ${
+              isMac ? "rounded-md hover:bg-black/6" : "rounded hover:bg-[#e2e8f0]"
+            }`}
+          >
+            <Upload className="h-3 w-3 shrink-0 text-[#059669]" />
+            <span>{language === "en" ? "Export Wizard" : "匯出精靈"}</span>
+          </button>
         </div>
 
-        {/* Search + ViewMode toggle */}
+        {/* Search */}
         <div className="flex items-center gap-1.5">
           <div
             className={`flex w-40 items-center gap-1 border bg-white px-2 ${
@@ -532,25 +653,6 @@ export function ObjectListPane() {
               className="w-full bg-transparent text-[10px] outline-none"
             />
           </div>
-
-          <button
-            type="button"
-            onClick={() =>
-              setObjectViewMode(objectViewMode === "list" ? "grid" : "list")
-            }
-            title={language === "en" ? "Toggle List / Grid View" : "切換清單 / 圖示檢視"}
-            className={`flex w-[24px] items-center justify-center border bg-white ${
-              isMac
-                ? "h-[22px] rounded-md border-black/10 hover:bg-black/4"
-                : "h-[20px] rounded border-[#cbd5e1] hover:bg-[#f1f5f9]"
-            }`}
-          >
-            {objectViewMode === "list" ? (
-              <LayoutGrid className="h-3 w-3 text-[#475569]" />
-            ) : (
-              <List className="h-3 w-3 text-[#475569]" />
-            )}
-          </button>
         </div>
       </div>
 
@@ -586,99 +688,121 @@ export function ObjectListPane() {
             })}
           </div>
         ) : (
-          <table className="w-full border-collapse text-left text-[11px]">
+          <table className="w-full table-fixed border-collapse text-left text-[11px]">
             <thead className="sticky top-0 z-10 h-[24px] border-b border-[#d4d8e0] bg-[#f4f6f9] text-[#475569]">
               {category === "tables" && (
                 <tr>
-                  <th className="w-[242px] border-r border-[#e2e8f0] px-2.5 font-medium">
-                    {language === "en" ? "Name" : "名稱"}
-                  </th>
-                  <th className="w-[84px] border-r border-[#e2e8f0] px-2.5 font-medium">
-                    {language === "en" ? "Rows" : "列"}
-                  </th>
-                  <th className="w-[98px] border-r border-[#e2e8f0] px-2.5 font-medium">
-                    {language === "en" ? "Data Length" : "資料長度"}
-                  </th>
-                  <th className="w-[96px] border-r border-[#e2e8f0] px-2.5 font-medium">
-                    {isPg
+                  {renderResizableTh("tables:name", language === "en" ? "Name" : "名稱", 242)}
+                  {renderResizableTh(
+                    "tables:rows",
+                    language === "en" ? "Rows" : "列",
+                    84,
+                    "right"
+                  )}
+                  {renderResizableTh(
+                    "tables:dataLength",
+                    language === "en" ? "Data Length" : "資料長度",
+                    98,
+                    "right"
+                  )}
+                  {renderResizableTh(
+                    "tables:engine",
+                    isPg
                       ? language === "en"
                         ? "Tablespace"
                         : "資料表空間"
                       : language === "en"
                       ? "Engine"
-                      : "引擎"}
-                  </th>
-                  <th className="w-[136px] border-r border-[#e2e8f0] px-2.5 font-medium">
-                    {isPg
+                      : "引擎",
+                    96
+                  )}
+                  {renderResizableTh(
+                    "tables:modified",
+                    isPg
                       ? language === "en"
                         ? "Owner"
                         : "擁有者"
                       : language === "en"
                       ? "Modified"
-                      : "修改日期"}
-                  </th>
-                  <th className="px-2.5 font-medium">
+                      : "修改日期",
+                    185
+                  )}
+                  <th className="px-2.5 font-medium whitespace-nowrap">
                     {language === "en" ? "Comment" : "註解"}
                   </th>
                 </tr>
               )}
               {category === "views" && (
                 <tr>
-                  <th className="w-[260px] border-r border-[#e2e8f0] px-2.5 font-medium">
-                    {language === "en" ? "View Name" : "檢視表名稱"}
-                  </th>
-                  <th className="w-[160px] border-r border-[#e2e8f0] px-2.5 font-medium">
-                    {language === "en" ? "Definer / Owner" : "定義者 / 擁有者"}
-                  </th>
-                  <th className="w-[100px] border-r border-[#e2e8f0] px-2.5 font-medium">
-                    {language === "en" ? "Updatable" : "可更新"}
-                  </th>
-                  <th className="px-2.5 font-medium">
+                  {renderResizableTh(
+                    "views:name",
+                    language === "en" ? "View Name" : "檢視表名稱",
+                    260
+                  )}
+                  {renderResizableTh(
+                    "views:definer",
+                    language === "en" ? "Definer / Owner" : "定義者 / 擁有者",
+                    160
+                  )}
+                  {renderResizableTh(
+                    "views:updatable",
+                    language === "en" ? "Updatable" : "可更新",
+                    100
+                  )}
+                  <th className="px-2.5 font-medium whitespace-nowrap">
                     {language === "en" ? "Comment" : "註解"}
                   </th>
                 </tr>
               )}
               {category === "routines" && (
                 <tr>
-                  <th className="w-[240px] border-r border-[#e2e8f0] px-2.5 font-medium">
-                    {language === "en" ? "Name" : "名稱"}
-                  </th>
-                  <th className="w-[100px] border-r border-[#e2e8f0] px-2.5 font-medium">
-                    {language === "en" ? "Type" : "類型"}
-                  </th>
-                  <th className="w-[140px] border-r border-[#e2e8f0] px-2.5 font-medium">
-                    {language === "en" ? "Return Type" : "回傳型別"}
-                  </th>
-                  <th className="w-[140px] border-r border-[#e2e8f0] px-2.5 font-medium">
-                    {language === "en" ? "Definer" : "定義者"}
-                  </th>
-                  <th className="px-2.5 font-medium">
+                  {renderResizableTh("routines:name", language === "en" ? "Name" : "名稱", 240)}
+                  {renderResizableTh("routines:type", language === "en" ? "Type" : "類型", 100)}
+                  {renderResizableTh(
+                    "routines:returnType",
+                    language === "en" ? "Return Type" : "回傳型別",
+                    140
+                  )}
+                  {renderResizableTh(
+                    "routines:definer",
+                    language === "en" ? "Definer" : "定義者",
+                    140
+                  )}
+                  <th className="px-2.5 font-medium whitespace-nowrap">
                     {language === "en" ? "Comment" : "註解"}
                   </th>
                 </tr>
               )}
               {category === "sequences" && (
                 <tr>
-                  <th className="w-[260px] border-r border-[#e2e8f0] px-2.5 font-medium">
-                    {language === "en" ? "Sequence Name" : "序列名稱"}
-                  </th>
-                  <th className="w-[120px] border-r border-[#e2e8f0] px-2.5 font-medium">
-                    {language === "en" ? "Data Type" : "資料型別"}
-                  </th>
-                  <th className="px-2.5 font-medium">
+                  {renderResizableTh(
+                    "sequences:name",
+                    language === "en" ? "Sequence Name" : "序列名稱",
+                    260
+                  )}
+                  {renderResizableTh(
+                    "sequences:dataType",
+                    language === "en" ? "Data Type" : "資料型別",
+                    120
+                  )}
+                  <th className="px-2.5 text-right font-medium whitespace-nowrap">
                     {language === "en" ? "Current Value" : "目前數值"}
                   </th>
                 </tr>
               )}
               {category === "queries" && (
                 <tr>
-                  <th className="w-[240px] border-r border-[#e2e8f0] px-2.5 font-medium">
-                    {language === "en" ? "Query Name" : "查詢名稱"}
-                  </th>
-                  <th className="w-[160px] border-r border-[#e2e8f0] px-2.5 font-medium">
-                    {language === "en" ? "Modified" : "修改日期"}
-                  </th>
-                  <th className="px-2.5 font-medium">
+                  {renderResizableTh(
+                    "queries:name",
+                    language === "en" ? "Query Name" : "查詢名稱",
+                    240
+                  )}
+                  {renderResizableTh(
+                    "queries:modified",
+                    language === "en" ? "Modified" : "修改日期",
+                    185
+                  )}
+                  <th className="px-2.5 font-medium whitespace-nowrap">
                     {language === "en" ? "SQL Preview" : "SQL 預覽"}
                   </th>
                 </tr>
@@ -711,18 +835,18 @@ export function ObjectListPane() {
                           <span className="truncate">{tbl.name}</span>
                         </span>
                       </td>
-                      <td className="px-2.5 font-mono text-[#475569]">
+                      <td className="px-2.5 text-right font-mono text-[#475569]">
                         {tbl.rowsEstimate != null
                           ? tbl.rowsEstimate.toLocaleString()
                           : "-"}
                       </td>
-                      <td className="px-2.5 font-mono text-[#475569]">
+                      <td className="px-2.5 text-right font-mono text-[#475569]">
                         {formatBytes(tbl.dataLengthBytes)}
                       </td>
                       <td className="px-2.5 text-[#475569]">
                         {isPg ? tbl.tablespace ?? "-" : tbl.engine ?? "-"}
                       </td>
-                      <td className="px-2.5 font-mono text-[#475569]">
+                      <td className="px-2.5 font-mono text-[#475569] whitespace-nowrap truncate">
                         {isPg ? tbl.owner ?? "-" : tbl.modifiedAt ?? "-"}
                       </td>
                       <td className="px-2.5 text-[#64748b] truncate">
@@ -813,7 +937,7 @@ export function ObjectListPane() {
                     <td className="px-2.5 font-mono text-[#475569]">
                       {s.dataType ?? "-"}
                     </td>
-                    <td className="px-2.5 font-mono text-[#475569]">
+                    <td className="px-2.5 text-right font-mono text-[#475569]">
                       {s.lastValue ?? "-"}
                     </td>
                   </tr>
@@ -925,90 +1049,53 @@ export function ObjectListPane() {
         </div>
       )}
 
-      {/* Drop / Truncate Table Confirmation Modal */}
+      {/* Drop / Empty / Truncate Table Confirmation Modal */}
       {tableConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
-          <div className="w-full max-w-sm rounded-lg border border-[#cbd5e1] bg-white shadow-2xl text-xs">
-            <div className="flex items-center justify-between border-b border-[#e2e8f0] px-4 py-2.5 font-semibold text-[#dc2626]">
-              <span className="flex items-center gap-2">
-                <Trash2 className="h-4 w-4" />
-                {tableConfirm.kind === "drop"
-                  ? language === "en"
-                    ? "Drop Table"
-                    : "刪除資料表 (DROP TABLE)"
-                  : language === "en"
-                  ? "Truncate Table"
-                  : "清空資料表 (TRUNCATE TABLE)"}
-              </span>
-            </div>
-            <div className="space-y-2.5 p-4">
-              <p className="leading-relaxed">
-                {tableConfirm.kind === "drop"
-                  ? language === "en"
-                    ? `Are you sure you want to permanently drop table "${tableConfirm.tableName}"? Both structure and all data will be lost.`
-                    : `確定要永久刪除資料表「${tableConfirm.tableName}」嗎？資料表結構與所有資料將會遺失且無法復原。`
-                  : language === "en"
-                  ? `Are you sure you want to truncate table "${tableConfirm.tableName}"? All rows in this table will be permanently deleted.`
-                  : `確定要清空資料表「${tableConfirm.tableName}」嗎？此資料表內的所有資料列將會被永久刪除且無法復原。`}
-              </p>
-              {tableConfirm.error && (
-                <div className="rounded border border-[#fecaca] bg-[#fef2f2] px-2.5 py-2 font-mono text-[11px] text-[#991b1b] break-all">
-                  {tableConfirm.error}
-                </div>
-              )}
-            </div>
-            <div className="flex justify-end gap-2 border-t border-[#e2e8f0] px-4 py-2.5">
-              <button
-                type="button"
-                disabled={tableConfirm.submitting}
-                onClick={() => setTableConfirm(null)}
-                className="rounded border border-[#cbd5e1] px-3 py-1.5 hover:bg-black/5 disabled:opacity-50"
-              >
-                {t(language, "cancel")}
-              </button>
-              <button
-                type="button"
-                disabled={tableConfirm.submitting}
-                onClick={async () => {
-                  setTableConfirm((prev) =>
-                    prev ? { ...prev, submitting: true, error: null } : null
-                  );
-                  try {
-                    if (tableConfirm.kind === "drop") {
-                      await dropTable(
-                        tableConfirm.profileId,
-                        tableConfirm.database,
-                        tableConfirm.schema,
-                        tableConfirm.tableName
-                      );
-                    } else {
-                      await truncateTable(
-                        tableConfirm.profileId,
-                        tableConfirm.database,
-                        tableConfirm.schema,
-                        tableConfirm.tableName
-                      );
-                    }
-                    setTableConfirm(null);
-                  } catch (err) {
-                    setTableConfirm((prev) =>
-                      prev ? { ...prev, submitting: false, error: String(err) } : null
-                    );
-                  }
-                }}
-                className="rounded bg-[#dc2626] px-3.5 py-1.5 font-medium text-white hover:bg-[#b91c1c] disabled:opacity-50"
-              >
-                {tableConfirm.kind === "drop"
-                  ? language === "en"
-                    ? "Drop"
-                    : "確定刪除"
-                  : language === "en"
-                  ? "Truncate"
-                  : "確定清空"}
-              </button>
-            </div>
-          </div>
-        </div>
+        <TableDangerConfirmModal
+          kind={tableConfirm.kind}
+          tableName={tableConfirm.tableName}
+          language={language}
+          submitting={tableConfirm.submitting}
+          error={tableConfirm.error}
+          onCancel={() => setTableConfirm(null)}
+          onConfirm={async (fkCheck) => {
+            setTableConfirm((prev) =>
+              prev ? { ...prev, submitting: true, error: null } : null
+            );
+            try {
+              if (tableConfirm.kind === "drop") {
+                await dropTable(
+                  tableConfirm.profileId,
+                  tableConfirm.database,
+                  tableConfirm.schema,
+                  tableConfirm.tableName,
+                  fkCheck
+                );
+              } else if (tableConfirm.kind === "empty") {
+                await emptyTable(
+                  tableConfirm.profileId,
+                  tableConfirm.database,
+                  tableConfirm.schema,
+                  tableConfirm.tableName,
+                  fkCheck
+                );
+              } else {
+                await truncateTable(
+                  tableConfirm.profileId,
+                  tableConfirm.database,
+                  tableConfirm.schema,
+                  tableConfirm.tableName,
+                  fkCheck
+                );
+              }
+              setTableConfirm(null);
+            } catch (err) {
+              setTableConfirm((prev) =>
+                prev ? { ...prev, submitting: false, error: String(err) } : null
+              );
+            }
+          }}
+        />
       )}
 
       {/* Dump SQL Modal */}
@@ -1042,6 +1129,37 @@ export function ObjectListPane() {
             </div>
           </div>
         </div>
+      )}
+
+      {importWizardTarget !== null && profile && database && (
+        <ImportWizardModal
+          open
+          profile={profile}
+          database={database}
+          schema={schema}
+          availableTables={
+            importWizardTarget &&
+            !tables.some((t) => t.name === importWizardTarget)
+              ? [importWizardTarget, ...tables.map((t) => t.name)]
+              : tables.map((t) => t.name)
+          }
+          defaultTargetTable={importWizardTarget || undefined}
+          onClose={() => setImportWizardTarget(null)}
+        />
+      )}
+      {exportWizardOpen && profile && database && (
+        <ExportWizardModal
+          open
+          profile={profile}
+          database={database}
+          schema={schema}
+          availableObjects={[
+            ...tables.map((t): ExportWizardTarget => ({ kind: "table", name: t.name })),
+            ...views.map((v): ExportWizardTarget => ({ kind: "view", name: v.name })),
+          ]}
+          initialSelectedNames={exportWizardOpen}
+          onClose={() => setExportWizardOpen(null)}
+        />
       )}
     </div>
   );

@@ -78,12 +78,44 @@ export default function App() {
     document.documentElement.style.colorScheme = theme;
   }, [theme]);
 
-  // Global keyboard shortcut for Preferences (Cmd+, / Ctrl+,)
+  // Global keyboard shortcuts: Preferences (Cmd+, / Ctrl+,) and Refresh active tab (F5 / Cmd+R)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === ",") {
         e.preventDefault();
         setSettingsModalOpen(true);
+        return;
+      }
+
+      const isMac = isMacOS();
+      const isRefresh = isMac
+        ? e.metaKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "r"
+        : e.key === "F5";
+
+      if (isRefresh) {
+        e.preventDefault();
+        const store = useWorkbenchStore.getState();
+        const activeTab = store.tabs.find((t) => t.id === store.activeTabId);
+        if (!activeTab) return;
+
+        if (activeTab.kind === "table-data") {
+          void store.refreshTableDataTab(activeTab.id);
+        } else if (activeTab.kind === "objects") {
+          if (store.selectedScope?.database) {
+            void store.loadScopeObjects(
+              store.selectedScope.profileId,
+              store.selectedScope.database,
+              store.selectedScope.schema
+            );
+          } else {
+            const activeSession =
+              store.sessionTabs.find((s) => s.id === store.activeSessionTabId) ??
+              store.sessionTabs[0];
+            if (activeSession?.profileId) {
+              void store.loadDatabases(activeSession.profileId);
+            }
+          }
+        }
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -1056,7 +1088,7 @@ export default function App() {
           {statusMessage}
         </div>
         <div
-          className={`w-[69px] flex-shrink-0 border-r px-2 text-center font-mono ${
+          className={`min-w-[72px] flex-shrink-0 border-r px-2.5 text-center font-mono whitespace-nowrap ${
             isMac
               ? isDark
                 ? "border-white/10"
@@ -1068,7 +1100,7 @@ export default function App() {
         >
           {lastLatencyMs != null ? `${lastLatencyMs}ms` : "-"}
         </div>
-        <div className="w-[52px] flex-shrink-0 px-2 text-center">
+        <div className="min-w-[84px] flex-shrink-0 px-3 text-center whitespace-nowrap">
           {selectedProfile?.encoding || "UTF-8"}
         </div>
       </footer>
