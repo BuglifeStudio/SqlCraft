@@ -1,6 +1,6 @@
 [package]
 name = "sqlcraft"
-version = "0.1.5"
+version = "0.1.6"
 description = "Cross-platform database workbench built with Tauri 2.0"
 authors = ["SqlCraft"]
 license-file = "../LICENSE"

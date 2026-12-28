@@ -5,7 +5,7 @@ All notable changes to **SqlCraft** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.6] - 2026-12-28
 
 ### Added
 - **Export Wizard (`ExportWizardModal.tsx`, `commands.rs`, `lib.rs`, `tauri-api.ts`, `ConnectionTree.tsx`, `ObjectListPane.tsx`, `DataViewerGrid.tsx`)**: Added a Navicat-style multi-step Export Wizard supporting **TXT**, **CSV**, **JSON** (array or legacy `"RECORDS"` key), **XML** (element or attribute format), **HTML** (styled table), and **SQL** (`INSERT INTO` script) formats, complete with per-format additional options, column selection, timestamped filenames, append mode, and native file/folder pickers.
