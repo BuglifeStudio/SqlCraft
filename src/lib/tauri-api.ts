@@ -437,4 +437,11 @@ export const tauriApi = {
       extensions: extensions ?? null,
     });
   },
+
+  async pickSshKeyFile(): Promise<string | null> {
+    if (!isTauriRuntime()) {
+      return null;
+    }
+    return invoke<string | null>("pick_ssh_key_file");
+  },
 };

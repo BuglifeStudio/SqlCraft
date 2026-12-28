@@ -5,6 +5,7 @@ import {
   Database,
   Eye,
   FileCode2,
+  Info,
   ListOrdered,
   Moon,
   PanelRight,
@@ -14,6 +15,7 @@ import {
   Table2,
   Terminal,
 } from "lucide-react";
+import { AboutModal } from "./components/AboutModal";
 import { ConnectionModal } from "./components/ConnectionModal";
 import { ConnectionTree } from "./components/ConnectionTree";
 import { DbEngineIcon } from "./components/DbEngineIcon";
@@ -58,6 +60,7 @@ export default function App() {
   const [connDropdownOpen, setConnDropdownOpen] = useState(false);
   const [winMenuOpen, setWinMenuOpen] = useState<string | null>(null);
   const [defaultModalKind, setDefaultModalKind] = useState<DbKind>("mysql");
+  const [aboutModalOpen, setAboutModalOpen] = useState(false);
 
   const draggingRef = useRef<"left" | "right" | null>(null);
   const connDropdownRef = useRef<HTMLDivElement>(null);
@@ -332,6 +335,19 @@ export default function App() {
               }`}
             >
               <Settings className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAboutModalOpen(true)}
+              title={t(language, "aboutTitle")}
+              className={`rounded-md p-1.5 transition-colors ${
+                isDark
+                  ? "bg-white/10 text-[#d1d1d6] hover:bg-white/15 hover:text-white"
+                  : "bg-black/6 text-[#3a3a3c] hover:bg-black/10 hover:text-[#1d1d1f]"
+              }`}
+            >
+              <Info className="h-3.5 w-3.5" />
             </button>
 
             <button
@@ -704,6 +720,14 @@ export default function App() {
             {t(language, "settings")}
           </button>
 
+          <button
+            type="button"
+            onClick={() => setAboutModalOpen(true)}
+            className="rounded px-2 py-0.5 hover:bg-[#e8eefc] hover:text-[#1d4ed8]"
+          >
+            {t(language, "about")}
+          </button>
+
           <div className="ml-auto flex items-center gap-1.5">
             <button
               type="button"
@@ -1060,6 +1084,11 @@ export default function App() {
       />
 
       <SettingsModal />
+
+      <AboutModal
+        open={aboutModalOpen}
+        onClose={() => setAboutModalOpen(false)}
+      />
     </div>
   );
 }

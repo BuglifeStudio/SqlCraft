@@ -231,7 +231,6 @@ export function ConnectionModal({
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const sshKeyInputRef = useRef<HTMLInputElement>(null);
   const toolsRef = useRef<HTMLDivElement>(null);
   const manageRef = useRef<HTMLDivElement>(null);
   const engineMenuRef = useRef<HTMLDivElement>(null);
@@ -394,6 +393,27 @@ export function ConnectionModal({
       if (picked) {
         setLastSqliteFilePath(picked);
         setDraft((prev) => ({ ...prev, host: picked }));
+        setNotice(null);
+      }
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: language === "en" ? `File picker failed: ${String(err)}` : `檔案選擇失敗：${String(err)}`,
+      });
+    }
+  };
+
+  const handlePickSshKeyFile = async () => {
+    try {
+      const picked = await tauriApi.pickSshKeyFile();
+      if (picked) {
+        setDraft((prev) => ({
+          ...prev,
+          ssh: {
+            ...prev.ssh,
+            privateKeyPath: picked,
+          },
+        }));
         setNotice(null);
       }
     } catch (err) {
@@ -1669,30 +1689,10 @@ export function ConnectionModal({
                                 placeholder="/Users/zack/.ssh/id_ed25519"
                                 className={`${inputCls} flex-1 font-mono disabled:opacity-50`}
                               />
-                              <input
-                                ref={sshKeyInputRef}
-                                type="file"
-                                className="hidden"
-                                onChange={(e) => {
-                                  const file = e.target.files?.[0];
-                                  if (file) {
-                                    setDraft({
-                                      ...draft,
-                                      ssh: {
-                                        ...draft.ssh,
-                                        privateKeyPath:
-                                          (file as File & { path?: string }).path ||
-                                          `~/.ssh/${file.name}`,
-                                      },
-                                    });
-                                  }
-                                  e.target.value = "";
-                                }}
-                              />
                               <button
                                 type="button"
                                 disabled={!draft.ssh.useSsh}
-                                onClick={() => sshKeyInputRef.current?.click()}
+                                onClick={handlePickSshKeyFile}
                                 title={language === "en" ? "Choose private key file" : "選擇私密金鑰檔案"}
                                 className={`${dialogBtnCls} px-2.5`}
                               >

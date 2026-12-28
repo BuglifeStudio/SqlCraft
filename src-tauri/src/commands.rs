@@ -328,3 +328,21 @@ pub async fn save_text_file(
 
     Ok(Some(path.to_string_lossy().into_owned()))
 }
+
+#[tauri::command]
+pub async fn pick_ssh_key_file() -> Result<Option<String>, String> {
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title("Select SSH Private Key")
+        .add_filter("All Files", &["*"])
+        .add_filter("SSH Private Key", &["pem", "key", "ppk"]);
+
+    if let Some(ssh_dir) = dirs::home_dir()
+        .map(|h| h.join(".ssh"))
+        .filter(|p| p.is_dir())
+    {
+        dialog = dialog.set_directory(ssh_dir);
+    }
+
+    let picked = dialog.pick_file().await;
+    Ok(picked.map(|handle| handle.path().to_string_lossy().into_owned()))
+}

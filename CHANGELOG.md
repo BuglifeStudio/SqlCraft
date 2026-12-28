@@ -5,6 +5,15 @@ All notable changes to **SqlCraft** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-28
+
+### Added
+- **About Dialog (`AboutModal.tsx`, `App.tsx`, `i18n.ts`)**: Added an `About` button in the Windows/Linux menu bar (and an info icon button in the macOS title bar) that opens a theme-aware dialog displaying the app version, copyright notice, and license (`Apache-2.0 + Commons Clause 1.0`).
+- **Native SSH Private Key Picker (`commands.rs`, `lib.rs`, `tauri-api.ts`, `ConnectionModal.tsx`)**: Added a `pick_ssh_key_file` Tauri command backed by `rfd::AsyncFileDialog` so selecting a private key returns its actual full file path instead of falling back to `~/.ssh/<filename>` in WebView2.
+
+### Fixed
+- **SSH Tunnel Diagnostics & Tilde Expansion (`tunnel/mod.rs`)**: Expanded `~/` and `~\` paths before invoking OpenSSH, validated private key file existence, captured and surfaced `stderr` error details on early exit or timeout instead of only reporting `exit code: 255`, and added `CREATE_NO_WINDOW` on Windows to avoid flashing a console window.
+
 ## [0.1.4] - 2026-12-10
 
 ### Added

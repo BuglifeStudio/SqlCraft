@@ -1,9 +1,11 @@
 use std::collections::HashMap;
 use std::net::TcpListener;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
@@ -107,6 +109,35 @@ impl SshTunnelManager {
         Ok(port)
     }
 
+    fn expand_tilde(path: &str) -> PathBuf {
+        let trimmed = path.trim();
+        if trimmed == "~" {
+            if let Some(home) = dirs::home_dir() {
+                return home;
+            }
+        } else if let Some(rest) = trimmed
+            .strip_prefix("~/")
+            .or_else(|| trimmed.strip_prefix("~\\"))
+        {
+            if let Some(home) = dirs::home_dir() {
+                return home.join(rest);
+            }
+        }
+        PathBuf::from(trimmed)
+    }
+
+    async fn read_stderr_snippet(child: &mut Child) -> String {
+        let mut buf = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let _ = tokio::time::timeout(
+                Duration::from_millis(500),
+                stderr.read_to_string(&mut buf),
+            )
+            .await;
+        }
+        buf.trim().to_string()
+    }
+
     /// Start an SSH `-N -L` tunnel forwarding to `remote_host:remote_port`.
     pub async fn start_tunnel(
         &self,
@@ -125,6 +156,8 @@ impl SshTunnelManager {
         let forward_spec = format!("127.0.0.1:{local_port}:{remote_host}:{remote_port}");
 
         let mut cmd = Command::new("ssh");
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(0x0800_0000);
         cmd.arg("-N")
             .arg("-L")
             .arg(&forward_spec)
@@ -145,7 +178,14 @@ impl SshTunnelManager {
         match ssh.auth_method {
             SshAuthMethod::PrivateKey | SshAuthMethod::PasswordAndPrivateKey => {
                 if let Some(key_path) = ssh.private_key_path.as_deref().filter(|s| !s.trim().is_empty()) {
-                    cmd.arg("-i").arg(key_path);
+                    let expanded = Self::expand_tilde(key_path);
+                    if !expanded.exists() {
+                        return Err(format!(
+                            "SSH private key file not found: {}",
+                            expanded.display()
+                        ));
+                    }
+                    cmd.arg("-i").arg(&expanded);
                 } else {
                     return Err("SSH private key path is required for private key authentication".to_string());
                 }
@@ -164,14 +204,24 @@ impl SshTunnelManager {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
         loop {
             if let Ok(Some(status)) = child.try_wait() {
-                return Err(format!("SSH tunnel exited early with status {status}"));
+                let stderr = Self::read_stderr_snippet(&mut child).await;
+                if stderr.is_empty() {
+                    return Err(format!("SSH tunnel exited early with status {status}"));
+                }
+                return Err(format!("SSH tunnel exited ({status}): {stderr}"));
             }
             if TcpStream::connect(("127.0.0.1", local_port)).await.is_ok() {
                 break;
             }
             if tokio::time::Instant::now() >= deadline {
                 let _ = child.kill().await;
-                return Err("Timed out waiting for SSH local port forward".to_string());
+                let stderr = Self::read_stderr_snippet(&mut child).await;
+                if stderr.is_empty() {
+                    return Err("Timed out waiting for SSH local port forward".to_string());
+                }
+                return Err(format!(
+                    "Timed out waiting for SSH local port forward: {stderr}"
+                ));
             }
             tokio::time::sleep(Duration::from_millis(120)).await;
         }
@@ -227,5 +277,22 @@ mod tests {
         assert_eq!(hdr.magic, 1111);
         assert_eq!(hdr.version, 207);
         assert_eq!(hdr.errno, 0);
+    }
+
+    #[test]
+    fn expand_tilde_resolves_home_prefix() {
+        let abs = SshTunnelManager::expand_tilde("E:\\ZData\\Documents\\Key\\Leaf.pem");
+        assert_eq!(abs, PathBuf::from("E:\\ZData\\Documents\\Key\\Leaf.pem"));
+
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(
+                SshTunnelManager::expand_tilde("~/.ssh/id_ed25519"),
+                home.join(".ssh/id_ed25519")
+            );
+            assert_eq!(
+                SshTunnelManager::expand_tilde("~\\.ssh\\Leaf.pem"),
+                home.join(".ssh\\Leaf.pem")
+            );
+        }
     }
 }
